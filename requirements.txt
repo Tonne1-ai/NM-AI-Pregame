@@ -1,1 +1,5 @@
 websockets>=12.0
+torch>=2.0
+pettingzoo>=1.24
+gymnasium>=0.29
+numpy>=1.24

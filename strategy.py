@@ -310,6 +310,8 @@ def score_item(
     drop_off_pos: Tuple[int, int],
     bot_inventory: Optional[List[str]] = None,
     item_type_counts: Optional[Dict[str, int]] = None,
+    scarcity_threshold: int = 3,
+    shelf_to_dropoff_dist: Optional[Dict[Tuple[int, int], int]] = None,
 ) -> float:
     """
     Score an item based on multiple factors for smart prioritization.
@@ -332,8 +334,12 @@ def score_item(
     # Distance to item
     distance_to_item = abs(bot_pos[0] - ix) + abs(bot_pos[1] - iy)
     
-    # Distance from item to dropoff
-    distance_to_dropoff = abs(ix - drop_off_pos[0]) + abs(iy - drop_off_pos[1])
+    # Distance from item to dropoff: use precomputed path length when available
+    item_pos_t = (ix, iy)
+    if shelf_to_dropoff_dist is not None and item_pos_t in shelf_to_dropoff_dist:
+        distance_to_dropoff = shelf_to_dropoff_dist[item_pos_t]
+    else:
+        distance_to_dropoff = abs(ix - drop_off_pos[0]) + abs(iy - drop_off_pos[1])
     
     # Priority score
     score = 0.0
@@ -363,20 +369,23 @@ def score_item(
                 remaining_needs[need_type] = remaining
         
         if len(remaining_needs) == 0:
-            score += 5000  # This completes ALL requirements (quantities)
+            score += 7000  # This completes ALL requirements (quantities)
         elif len(remaining_needs) == 1:
-            score += 2000  # Only one type left after this
+            score += 3000  # Only one type left after this
         
         # Bonus for picking last needed instance of this specific type
         have_this_type = bot_inventory.count(item_type)
         if have_this_type + 1 == needed_items[item_type]:
             score += 500  # Last needed instance of this type
 
-        # Scarcity: few instances of this type on map, prioritize so order completes faster
+        # Scarcity: few instances of this type on map (Nightmare: use higher threshold 5)
         if item_type_counts is not None:
             count_on_map = item_type_counts.get(item_type, 99)
-            if count_on_map <= 2:
-                score += 800
+            if count_on_map <= scarcity_threshold:
+                score += 1000
+                # When only 1 type left for order, extra priority for scarce items
+                if len(needed_items) == 1:
+                    score += 1500
     
     # Preview order items = medium priority
     elif item_type in preview_items:
@@ -403,6 +412,8 @@ def find_best_item_in_zone(
     bot_inventory: Optional[List[str]] = None,
     all_bots: Optional[List[Dict]] = None,
     stuck_bot_ids: Optional[Set[int]] = None,
+    num_drop_off_zones: int = 1,
+    shelf_to_dropoff_dist: Optional[Dict[Tuple[int, int], int]] = None,
 ) -> Optional[Dict]:
     """
     Find the best item to collect within a bot's zone using smart scoring.
@@ -445,8 +456,11 @@ def find_best_item_in_zone(
         adjusted_needed = {}
         for item_type, count in needed_items.items():
             in_transit_count = in_transit.get(item_type, 0)
-            # When only one type left, allow 2 bots to target it (backup)
+            # When 1 type left: always allow backup bot (effective -1) so we don't wait on stuck bot
+            # When 2 types left: same (backup for stuck)
             if len(needed_items) == 1:
+                effective_in_transit = max(0, in_transit_count - 1)
+            elif len(needed_items) <= 2:
                 effective_in_transit = max(0, in_transit_count - 1)
             else:
                 effective_in_transit = in_transit_count
@@ -472,13 +486,17 @@ def find_best_item_in_zone(
     best_score = -float('inf')
     
     for item in zone_items:
-        # Skip if already targeted by another bot
-        if coordinator.is_item_targeted(item["id"]) and \
-           coordinator.get_assignment(bot_id) != item["id"]:
-            continue
-        
         item_type = item["type"]
-        
+        # Skip if already targeted (unless 1 type left: always allow backup; or 2 types + scarce)
+        if coordinator.is_item_targeted(item["id"]) and coordinator.get_assignment(bot_id) != item["id"]:
+            count_on_map = item_type_counts.get(item_type, 99)
+            if len(needed_items) == 1:
+                pass  # always allow backup when 1 type left
+            elif len(needed_items) <= 2 and count_on_map <= 2:
+                pass  # allow backup when scarce
+            else:
+                continue
+
         # Skip if not needed at all
         if item_type not in needed_items and item_type not in preview_items:
             continue
@@ -494,6 +512,8 @@ def find_best_item_in_zone(
         item_score = score_item(
             item, bot_pos, needed_items, preview_items, drop_off_pos,
             bot_inventory, item_type_counts=item_type_counts,
+            scarcity_threshold=5 if num_drop_off_zones >= 3 else 3,
+            shelf_to_dropoff_dist=shelf_to_dropoff_dist,
         )
         
         if item_score > best_score:
@@ -560,8 +580,11 @@ def assign_items_globally(
     if not items_to_assign:
         return result
 
-    # Assign drop-off per bot (nearest zone)
-    def dropoff_for_bot(bot_pos: Tuple[int, int]) -> Tuple[int, int]:
+    # Assign drop-off per bot. Del 5: Nightmare (3 zones) – spread collectors by bot_id % 3.
+    def dropoff_for_bot(bot_id: int, bot_pos: Tuple[int, int]) -> Tuple[int, int]:
+        if len(drop_off_zones) >= 3:
+            zone_idx = bot_id % len(drop_off_zones)
+            return tuple(drop_off_zones[zone_idx])
         best = tuple(drop_off_zones[0])
         best_d = float("inf")
         for dz in drop_off_zones:
@@ -575,11 +598,17 @@ def assign_items_globally(
     bot_load: Dict[int, int] = {b["id"]: 0 for b in collecting}
 
     # Greedy: (cost, bot_id, item) sorted by cost ascending
+    # Nightmare: order prioritization – give completion bonus so bots that complete orders get priority
+    need_for_order = calculate_needed_items(active_order) if active_order else {}
+    is_nightmare = len(drop_off_zones) >= 3
+    COMPLETION_BONUS = 800  # cost reduction when this assignment would complete the order
+    COMPLETION_BONUS_NEAR_END = 400  # extra when 1-2 types left (prioritize finishing order)
+
     candidates: List[Tuple[float, int, Dict]] = []
     for bot in collecting:
         bid = bot["id"]
         bpos = tuple(bot["position"])
-        dropoff = dropoff_for_bot(bpos)
+        dropoff = dropoff_for_bot(bid, bpos)
         for item in items_to_assign:
             if item["id"] in assigned_items:
                 continue
@@ -589,6 +618,13 @@ def assign_items_globally(
             dist_bot_item = abs(bpos[0] - ix) + abs(bpos[1] - iy)
             dist_item_drop = abs(ix - dropoff[0]) + abs(iy - dropoff[1])
             cost = dist_bot_item + dist_item_drop
+            # Order prioritization: if this bot picking this item completes the order, prioritize
+            if is_nightmare and need_for_order:
+                bot_with_item = {**bot, "inventory": bot["inventory"] + [item["type"]]}
+                if would_complete_order(bot_with_item, need_for_order):
+                    cost -= COMPLETION_BONUS
+                    if len(need_for_order) <= 2:
+                        cost -= COMPLETION_BONUS_NEAR_END
             candidates.append((cost, bid, item))
 
     candidates.sort(key=lambda x: x[0])
@@ -608,7 +644,7 @@ def assign_items_globally(
     for bid in result:
         b = next(x for x in collecting if x["id"] == bid)
         bpos = tuple(b["position"])
-        dropoff = dropoff_for_bot(bpos)
+        dropoff = dropoff_for_bot(bid, bpos)
         route = result[bid]
         # Greedy nearest-neighbor order
         ordered = []

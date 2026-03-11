@@ -10,3 +10,4 @@ ENV/
 .DS_Store
 *.log
 .cursor/
+map_snapshot.json

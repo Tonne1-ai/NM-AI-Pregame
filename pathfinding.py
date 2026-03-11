@@ -4,7 +4,7 @@ import heapq
 import json
 import time
 from collections import deque
-from typing import List, Tuple, Set, Optional
+from typing import Dict, List, Tuple, Set, Optional
 
 # #region agent log
 def _dbg_pf(loc: str, msg: str, data: dict):
@@ -172,6 +172,35 @@ def get_next_move_bfs(
     
     # No path found
     return None
+
+
+def bfs_distances_from_source(
+    source_pos: Tuple[int, int],
+    walls: Set[Tuple[int, int]],
+    shelves: Set[Tuple[int, int]],
+    width: int,
+    height: int,
+) -> Dict[Tuple[int, int], int]:
+    """
+    Return distances from source to all reachable walkable cells.
+    Used for offline map analysis (no occupied cells).
+    """
+    result: Dict[Tuple[int, int], int] = {source_pos: 0}
+    queue = deque([(source_pos, 0)])
+    while queue:
+        (x, y), dist = queue.popleft()
+        for dx, dy in [(0, -1), (0, 1), (-1, 0), (1, 0)]:
+            nx, ny = x + dx, y + dy
+            next_pos = (nx, ny)
+            if nx < 0 or nx >= width or ny < 0 or ny >= height:
+                continue
+            if next_pos in walls or next_pos in shelves:
+                continue
+            if next_pos in result:
+                continue
+            result[next_pos] = dist + 1
+            queue.append((next_pos, dist + 1))
+    return result
 
 
 def _count_free_neighbors(
