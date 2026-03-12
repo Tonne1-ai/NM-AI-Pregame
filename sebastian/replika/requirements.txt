@@ -1,0 +1,10 @@
+# Replika – Grocery Bot-klone med RL
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+pydantic>=2.0
+numpy>=1.24.0
+websockets>=12.0
+# RL (valgfritt)
+gymnasium>=0.29.0
+stable-baselines3>=2.0.0
+# torch installeres separat: pip install torch

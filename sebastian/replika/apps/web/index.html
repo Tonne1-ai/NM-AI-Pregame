@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Replika – Grocery Bot</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #1a1a2e; color: #eee; margin: 0; padding: 1rem; }
+    .layout { display: flex; gap: 1.5rem; flex-wrap: wrap; }
+    .panel { background: rgba(255,255,255,0.06); border-radius: 12px; padding: 1rem; min-width: 280px; }
+    .panel h2 { margin: 0 0 0.5rem 0; font-size: 1rem; }
+    #grid { display: inline-grid; gap: 0; border: 1px solid #333; }
+    .cell { width: 24px; height: 24px; border: 1px solid #2a2a4a; font-size: 10px; display: flex; align-items: center; justify-content: center; }
+    .cell.wall { background: #333; }
+    .cell.drop { background: #2d5a27; }
+    .cell.bot { background: #2563eb; color: #fff; }
+    .cell.item { background: #b45309; color: #fff; }
+    .status { font-size: 0.9rem; }
+    button { background: #2563eb; color: #fff; border: none; padding: 0.4rem 0.8rem; border-radius: 6px; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .train-panel { min-width: 320px; }
+    .train-progress p { margin: 0.3rem 0; }
+    .train-history { font-size: 0.8rem; max-height: 120px; overflow-y: auto; margin-top: 0.5rem; }
+    .train-error { color: #f87171; }
+    .train-done { color: #4ade80; }
+    button.botChoice { margin: 2px; }
+    button.botChoice.active { background: #16a34a; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Replika – Grocery Bot</h1>
+  <div class="layout">
+    <div class="panel">
+      <h2>Brett</h2>
+      <div id="grid"></div>
+    </div>
+    <div class="panel">
+      <h2>Kontroll</h2>
+      <p class="status">Runde: <span id="round">0</span> / <span id="maxRounds">300</span> | Poeng: <span id="score">0</span></p>
+      <p><strong>Map oppdatert:</strong> <span id="mapUpdated">–</span></p>
+      <p><strong>Beste score (denne difficulty):</strong> <span id="bestScore">–</span></p>
+      <p>
+        <select id="difficulty"><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select>
+        <select id="runMode"><option value="real" selected>Ekte data</option><option value="mock">Mock data</option></select>
+        <button id="connect">Koble til WS</button>
+        <button id="seBeste">Se beste</button>
+        <button id="nightMock">Nattmodus (mock)</button>
+        <button id="spillAvLagret">Spill av lagret kjøring</button>
+      </p>
+      <p style="font-size: 0.85rem;"><em>«Se beste» = kjør beste bot live. «Spill av lagret» = vis kjøringen du lagret med «Lagre». «Nattmodus» (mock) kjører kontinuerlig RL-trening i bakgrunnen og oppdaterer beste modell/score automatisk.</em></p>
+      <p>
+        <button id="neste" disabled>Neste</button>
+        <button id="playPause" disabled>Play</button>
+        <label>Ticks/sec:</label>
+        <select id="ticksPerSec">
+          <option value="0.5">0.5</option>
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="5">5</option>
+          <option value="10">10</option>
+          <option value="30">30</option>
+          <option value="40">40</option>
+          <option value="50">50</option>
+        </select>
+      </p>
+      <p style="font-size: 0.85rem;"><em>Neste = ett steg. Play = automatisk med valgt hastighet.</em></p>
+      <hr style="border-color:#333;margin:0.5rem 0;" />
+      <p><strong>Rediger (hjelp AI):</strong></p>
+      <p>
+        <button id="toggleEdit">Rediger</button>
+        <span id="editStatus" style="font-size:0.85rem;"></span>
+      </p>
+      <div id="editPanel" style="display:none;">
+        <p><strong>Aktiv bot:</strong> <span id="activeBotLabel">B0</span> – klikk B0/B1/B2 for å velge.</p>
+        <p>Velg bot: <span id="botChoices"></span></p>
+        <p>Styring: <strong>Piltaster</strong> (↑↓←→), <strong>P</strong> = plukk, <strong>L</strong> = lever.</p>
+        <p>Handlinger: <button class="act" data-action="move_up">↑</button> <button class="act" data-action="move_down">↓</button> <button class="act" data-action="move_left">←</button> <button class="act" data-action="move_right">→</button> <button class="act" data-action="pick_up">Plukk</button> <button class="act" data-action="drop_off">Lever</button> <button class="act" data-action="wait">Vent</button></p>
+        <p><button id="lagreRun">Lagre denne kjøringen som beste</button> <span id="lagreStatus"></span></p>
+      </div>
+      <p style="font-size: 0.85rem;">
+        <strong>Custom WS-URL (ekte API):</strong><br />
+        <input id="wsUrlOverride" style="width:100%;margin-top:4px;" placeholder="wss://game.ainm.no/ws?token=..." />
+      </p>
+      <p id="wsStatus">Ikke koblet</p>
+    </div>
+    <div class="panel">
+      <h2>Bots</h2>
+      <pre id="bots">-</pre>
+    </div>
+    <div class="panel">
+      <h2>Current order</h2>
+      <pre id="orders">-</pre>
+    </div>
+    <div class="panel train-panel">
+      <h2>Tren bot</h2>
+      <p class="status">
+        <strong>Maks score</strong> = antall varer + 5 per bestilling (2 ordre → +10). Fase 1: nå maks poeng. Fase 2: samme poeng på færrest steg.
+      </p>
+      <p>
+        <label>Difficulty:</label>
+        <select id="trainDifficulty"><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select>
+      </p>
+      <p>
+        <label>Fase:</label>
+        <select id="trainPhase">
+          <option value="max_score">1 – Maks poeng først</option>
+          <option value="min_steps">2 – Færrest steg</option>
+        </select>
+      </p>
+      <p>
+        <label>Timesteps:</label>
+        <input type="number" id="trainTimesteps" value="100000" min="5000" max="1000000" step="10000" style="width:7rem;" />
+      </p>
+      <p>
+        <button id="trainStart">Start trening</button>
+        <button id="trainStop" disabled>Stopp</button>
+      </p>
+      <div id="trainProgress" class="train-progress">
+        <p><strong>Progresjon:</strong></p>
+        <p>Steg: <span id="trainStep">–</span> / <span id="trainTotal">–</span></p>
+        <p>Maks score (episode): <span id="trainMaxScore">–</span></p>
+        <p>Siste episode: score <span id="trainLastScore">–</span>, steg <span id="trainLastSteps">–</span></p>
+        <p>Episoder fullført: <span id="trainEpisodes">–</span></p>
+        <div id="trainHistory" class="train-history"></div>
+        <p id="trainError" class="train-error"></p>
+        <p id="trainDone" class="train-done"></p>
+      </div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
